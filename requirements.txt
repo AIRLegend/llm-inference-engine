@@ -1,0 +1,8 @@
+numpy
+safetensors
+tokenizers
+huggingface_hub
+pytest
+# reference implementation for tests only
+torch
+transformers
