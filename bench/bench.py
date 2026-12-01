@@ -73,14 +73,18 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--phase", required=True, help="label, e.g. 0-reference")
     ap.add_argument("--model", default=DEFAULT_MODEL)
+    ap.add_argument("--fmt", default="numpy", help="numpy | f32 | bf16 | q8_0 | q4_0")
     ap.add_argument("--prefill-lens", default="16,64,256,512")
     ap.add_argument("--decode-ctx", default="16,64,256,512,2048")
     ap.add_argument("--reps", type=int, default=5)
+    ap.add_argument("--metal", action="store_true", help="decode on the GPU (needs a .llmq model)")
     ap.add_argument("--no-cache", action="store_true", help="Phase 0 decode: full recompute per token")
     args = ap.parse_args()
 
     t0 = time.perf_counter()
-    model = Llama.from_dir(args.model)
+    model = Llama.from_dir(args.model, fmt=args.fmt)
+    if args.metal:
+        model.use_metal(max_len=max(map(int, args.decode_ctx.split(","))) + 1)
     load_s = time.perf_counter() - t0
 
     # Prefill: process a whole prompt of length L -> time to first token.
@@ -113,7 +117,7 @@ def main():
 
     result = {
         "phase": args.phase, "model": args.model, "cpu": cpu,
-        "params": model.n_params, "dtype": str(model.embed.dtype), "load_s": load_s,
+        "params": model.n_params, "fmt": model.fmt, "load_s": load_s,
         "prefill": prefill, "decode": decode, "roofline": roofline,
         "peak_rss_mb": peak_rss_mb,
     }
@@ -122,7 +126,7 @@ def main():
     out.write_text(json.dumps(result, indent=2))
 
     # ---- human-readable summary (markdown, so it can be pasted into the docs)
-    print(f"## {args.phase}  ({cpu}, {model.n_params/1e6:.1f}M params, {result['dtype']}, "
+    print(f"## {args.phase}  ({cpu}, {model.n_params/1e6:.1f}M params, {model.fmt}{' on GPU' if args.metal else ''}, "
           f"{model.n_bytes/1e6:.0f} MB weights, load {load_s:.2f}s, peak RSS {result['peak_rss_mb']:.0f} MB)\n")
     print("| prompt len | TTFT (ms) | prefill tok/s |\n|---:|---:|---:|")
     for L, r in prefill.items():

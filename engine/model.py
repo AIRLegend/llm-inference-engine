@@ -20,6 +20,8 @@ from pathlib import Path
 import numpy as np
 
 from .config import LlamaConfig
+from . import quant
+from .kernels import CLinear, NumpyLinear, init_threads
 from .kv_cache import KVCache
 from .loader import load_safetensors
 
@@ -60,39 +62,85 @@ def silu(x: np.ndarray) -> np.ndarray:
     return x / (1.0 + np.exp(-x))
 
 
+def make_linear(w: np.ndarray, fmt: str):
+    """fmt "numpy": fp32 + Accelerate (Phases 0-1). Otherwise our C kernels with weights
+    stored as f32 / bf16 / q8_0 / q4_0 (Phase 2)."""
+    if fmt == "numpy":
+        return NumpyLinear(np.ascontiguousarray(w, np.float32))
+    return CLinear(quant.quantize(w, fmt), fmt, *w.shape)
+
+
 class Llama:
-    def __init__(self, config: LlamaConfig, weights: dict[str, np.ndarray]):
-        self.cfg = config
-        self.w = weights
-        self.embed = weights["model.embed_tokens.weight"]                 # [V, D]
-        # Tied embeddings: the output projection reuses the input embedding matrix.
-        self.lm_head = self.embed if config.tie_word_embeddings else weights["lm_head.weight"]
+    def __init__(self, config: LlamaConfig, weights: dict[str, np.ndarray], fmt: str = "numpy",
+                 lm_head_fmt: str | None = None):
+        c = self.cfg = config
+        self.fmt = fmt
+        self.n_params = sum(a.size for a in weights.values())
+        if fmt != "numpy":
+            init_threads()
+
+        # Embedding lookup touches one row per token, so its size doesn't affect speed.
+        # Keep it in bf16 (lossless: the checkpoint IS bf16) unless we're in plain fp32 mode.
+        embed = weights["model.embed_tokens.weight"]                              # [V, D]
+        self.embed = embed if fmt in ("numpy", "f32") else quant.to_bf16(embed)
+
+        # Fusion: q/k/v all multiply the same input, so stack them into one [(H+2K)*Hd, D]
+        # matrix -> one kernel call instead of three. Same for the MLP's gate and up.
+        # (vLLM calls these QKVParallelLinear and MergedColumnParallelLinear.)
+        self.layers = []
+        for i in range(c.num_hidden_layers):
+            p = f"model.layers.{i}."
+            g = lambda n: weights[p + n + ".weight"]
+            self.layers.append({
+                "ln1": g("input_layernorm"),
+                "qkv": make_linear(np.concatenate([g("self_attn.q_proj"), g("self_attn.k_proj"), g("self_attn.v_proj")]), fmt),
+                "o": make_linear(g("self_attn.o_proj"), fmt),
+                "ln2": g("post_attention_layernorm"),
+                "gate_up": make_linear(np.concatenate([g("mlp.gate_proj"), g("mlp.up_proj")]), fmt),
+                "down": make_linear(g("mlp.down_proj"), fmt),
+            })
+        self.final_norm = weights["model.norm.weight"]
+
+        # Tied embeddings: the output projection reuses the embedding matrix. It's the
+        # single largest matrix in small models, and its errors land directly on the
+        # logits, so like llama.cpp we keep it at 8 bits when the rest is 4-bit.
+        if lm_head_fmt is None:
+            lm_head_fmt = "q8_0" if fmt == "q4_0" else fmt
+        lm = embed if c.tie_word_embeddings else weights["lm_head.weight"]
+        self.lm_head = make_linear(lm, lm_head_fmt)
 
     @classmethod
-    def from_dir(cls, model_dir: str | Path) -> "Llama":
+    def from_dir(cls, model_dir: str | Path, fmt: str = "numpy", **kw) -> "Llama":
+        if str(model_dir).endswith(".llmq"):          # pre-quantized, mmap'd file (Phase 2c)
+            from . import llmq
+            return llmq.load(model_dir)
         cfg = LlamaConfig.from_dir(model_dir)
-        return cls(cfg, load_safetensors(Path(model_dir) / "model.safetensors"))
-
-    @property
-    def n_params(self) -> int:
-        return sum(a.size for a in self.w.values())
+        return cls(cfg, load_safetensors(Path(model_dir) / "model.safetensors"), fmt, **kw)
 
     @property
     def n_bytes(self) -> int:
-        return sum(a.nbytes for a in self.w.values())
+        """Bytes of weights read to decode one token (everything except the embedding table)."""
+        lin = sum(L[k].nbytes for L in self.layers for k in ("qkv", "o", "gate_up", "down"))
+        norms = sum(L[k].nbytes for L in self.layers for k in ("ln1", "ln2")) + self.final_norm.nbytes
+        return lin + norms + self.lm_head.nbytes
+
+    def embed_tokens(self, tokens: np.ndarray) -> np.ndarray:
+        rows = self.embed[tokens]
+        return quant.from_bf16(rows) if rows.dtype == np.uint16 else rows
 
     # ------------------------------------------------------------------ blocks
 
     def attention(self, x: np.ndarray, layer: int, cos, sin, cache: KVCache | None, start: int) -> np.ndarray:
         """x: [T, D] hidden states for positions start..start+T-1."""
-        c, p = self.cfg, f"model.layers.{layer}.self_attn."
+        c, L = self.cfg, self.layers[layer]
         T, H, K, Hd = x.shape[0], c.num_attention_heads, c.num_key_value_heads, c.head_dim
         G = H // K  # query heads per kv head
 
-        # Linear projections. HF stores weights as [out, in], so y = x @ W.T
-        q = (x @ self.w[p + "q_proj.weight"].T).reshape(T, H, Hd)
-        k = (x @ self.w[p + "k_proj.weight"].T).reshape(T, K, Hd)
-        v = (x @ self.w[p + "v_proj.weight"].T).reshape(T, K, Hd)
+        # One fused projection, then split. (HF stores weights as [out, in]: y = x @ W.T)
+        qkv = L["qkv"](x)
+        q = qkv[:, : H * Hd].reshape(T, H, Hd)
+        k = qkv[:, H * Hd : (H + K) * Hd].reshape(T, K, Hd)
+        v = qkv[:, (H + K) * Hd :].reshape(T, K, Hd)
 
         q, k = apply_rope(q, cos, sin), apply_rope(k, cos, sin)
         k, v = k.transpose(1, 0, 2), v.transpose(1, 0, 2)                            # [K, T, Hd]
@@ -121,14 +169,14 @@ class Llama:
 
         out = (probs @ v[:, None])                                                   # [K, G, T, Hd]
         out = out.reshape(H, T, Hd).transpose(1, 0, 2).reshape(T, H * Hd)            # [T, D]
-        return out @ self.w[p + "o_proj.weight"].T
+        return L["o"](out)
 
     def mlp(self, x: np.ndarray, layer: int) -> np.ndarray:
         # SwiGLU: down( silu(gate(x)) * up(x) )
-        p = f"model.layers.{layer}.mlp."
-        gate = x @ self.w[p + "gate_proj.weight"].T                                  # [T, F]
-        up = x @ self.w[p + "up_proj.weight"].T                                      # [T, F]
-        return (silu(gate) * up) @ self.w[p + "down_proj.weight"].T                  # [T, D]
+        L, F = self.layers[layer], self.cfg.intermediate_size
+        gate_up = L["gate_up"](x)                                                    # [T, 2F]
+        gate, up = gate_up[:, :F], gate_up[:, F:]
+        return L["down"](silu(gate) * up)                                            # [T, D]
 
     # ----------------------------------------------------------------- forward
 
@@ -141,21 +189,40 @@ class Llama:
         c = self.cfg
         tokens = np.asarray(tokens)
         start = cache.length if cache is not None else 0
-        x = self.embed[tokens]                                                       # [T, D]
+        gpu = getattr(self, "gpu", None)
+        if gpu is not None and cache is gpu.cache and len(tokens) == 1 and last_only:
+            logits = gpu.step(self.embed_tokens(tokens)[0], start)
+            cache.length += 1
+            return logits
+        x = self.embed_tokens(tokens)                                                # [T, D]
         cos, sin = rope_tables(np.arange(start, start + len(tokens)), c.head_dim, c.rope_theta)
 
-        for i in range(c.num_hidden_layers):
-            p = f"model.layers.{i}."
-            x = x + self.attention(rms_norm(x, self.w[p + "input_layernorm.weight"], c.rms_norm_eps), i, cos, sin, cache, start)
-            x = x + self.mlp(rms_norm(x, self.w[p + "post_attention_layernorm.weight"], c.rms_norm_eps), i)
+        for i, L in enumerate(self.layers):
+            x = x + self.attention(rms_norm(x, L["ln1"], c.rms_norm_eps), i, cos, sin, cache, start)
+            x = x + self.mlp(rms_norm(x, L["ln2"], c.rms_norm_eps), i)
         if cache is not None:
             cache.length += len(tokens)
 
-        assert x.dtype == self.embed.dtype, f"residual stream drifted to {x.dtype}"
-        x = rms_norm(x, self.w["model.norm.weight"], c.rms_norm_eps)
+        assert x.dtype == np.float32, f"residual stream drifted to {x.dtype}"
+        x = rms_norm(x, self.final_norm, c.rms_norm_eps)
         if last_only:
-            x = x[-1]
-        return x @ self.lm_head.T
+            x = x[-1:]
+        logits = self.lm_head(x)
+        return logits[0] if last_only else logits
 
     def new_cache(self, max_len: int) -> KVCache:
-        return KVCache(self.cfg, max_len, dtype=self.embed.dtype)
+        gpu = getattr(self, "gpu", None)
+        if gpu is not None:
+            # The GPU decoder owns one KV cache in shared memory (prefill on the CPU writes
+            # it through NumPy, decode on the GPU reads it). Hand that out, rewound.
+            if max_len > gpu.max_len:
+                raise ValueError(f"use_metal(max_len={gpu.max_len}) is too small for {max_len} tokens")
+            gpu.cache.length = 0
+            return gpu.cache
+        return KVCache(self.cfg, max_len, dtype=np.float32)
+
+    def use_metal(self, max_len: int = 4096):
+        """Phase 2d: run single-token decode steps on the GPU."""
+        from .metal import MetalDecoder
+        self.gpu = MetalDecoder(self, max_len)
+        return self

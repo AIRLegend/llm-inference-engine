@@ -1,0 +1,40 @@
+{
+  "phase": "2-numpy-1.7B",
+  "model": "models/SmolLM2-1.7B-Instruct",
+  "cpu": "Apple M4 Pro",
+  "params": 1711376384,
+  "fmt": "numpy",
+  "load_s": 4.674931000015931,
+  "prefill": {
+    "16": {
+      "ttft_ms": 108.75254101119936,
+      "tok_s": 147.12299916148459
+    },
+    "512": {
+      "ttft_ms": 1757.1360000001732,
+      "tok_s": 291.383250926479
+    }
+  },
+  "decode": {
+    "16": {
+      "ms_per_tok": 39.30712500005029,
+      "tok_s": 25.440680283758237
+    },
+    "512": {
+      "ms_per_tok": 43.032937493990175,
+      "tok_s": 23.238013908291908
+    },
+    "2048": {
+      "ms_per_tok": 54.26460399758071,
+      "tok_s": 18.42821888177021
+    }
+  },
+  "roofline": {
+    "weight_bytes": 6845505536,
+    "spec_bandwidth_gbs": 273,
+    "measured_numpy_bandwidth_gbs": 126.77778930634958,
+    "max_tok_s_at_spec": 39.880181027436684,
+    "max_tok_s_at_measured": 18.519857830752557
+  },
+  "peak_rss_mb": 12024.09375
+}

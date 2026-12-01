@@ -8,6 +8,8 @@ from tokenizers import Tokenizer as _HFTokenizer
 
 class Tokenizer:
     def __init__(self, model_dir: str | Path):
+        if str(model_dir).endswith(".llmq"):          # "<model_dir>.<fmt>.llmq" -> "<model_dir>"
+            model_dir = str(model_dir).rsplit(".", 2)[0]
         self.tok = _HFTokenizer.from_file(str(Path(model_dir) / "tokenizer.json"))
         self.eos_id = self.tok.token_to_id("<|im_end|>")
 

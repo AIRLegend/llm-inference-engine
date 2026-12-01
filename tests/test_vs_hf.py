@@ -20,9 +20,14 @@ PROMPTS = [
 ]
 
 
-@pytest.fixture(scope="module")
-def ours():
-    return Llama.from_dir(DEFAULT_MODEL)
+# Formats that are lossless w.r.t. the bf16 checkpoint, so they must match HF exactly.
+# (q8_0 / q4_0 are lossy; their quality is measured by bench/perplexity.py instead.)
+EXACT_FORMATS = ["numpy", "f32", "bf16"]
+
+
+@pytest.fixture(scope="module", params=EXACT_FORMATS)
+def ours(request):
+    return Llama.from_dir(DEFAULT_MODEL, fmt=request.param)
 
 
 @pytest.fixture(scope="module")

@@ -1,0 +1,40 @@
+{
+  "phase": "2-cpu-1.7B-bf16",
+  "model": "models/SmolLM2-1.7B-Instruct.bf16.llmq",
+  "cpu": "Apple M4 Pro",
+  "params": 1711376384,
+  "fmt": "bf16",
+  "load_s": 0.008282208989840001,
+  "prefill": {
+    "16": {
+      "ttft_ms": 154.231249995064,
+      "tok_s": 103.74032500230702
+    },
+    "512": {
+      "ttft_ms": 1833.9670410205144,
+      "tok_s": 279.17622757009667
+    }
+  },
+  "decode": {
+    "16": {
+      "ms_per_tok": 21.89104151329957,
+      "tok_s": 45.68078679091012
+    },
+    "512": {
+      "ms_per_tok": 26.88912498706486,
+      "tok_s": 37.18975609957761
+    },
+    "2048": {
+      "ms_per_tok": 40.2713334915461,
+      "tok_s": 24.83155915882258
+    }
+  },
+  "roofline": {
+    "weight_bytes": 3422953472,
+    "spec_bandwidth_gbs": 273,
+    "measured_numpy_bandwidth_gbs": 118.65725329248126,
+    "max_tok_s_at_spec": 79.75568532647586,
+    "max_tok_s_at_measured": 34.66516686922739
+  },
+  "peak_rss_mb": 7166.671875
+}

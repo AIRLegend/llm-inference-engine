@@ -68,11 +68,15 @@ def main():
     ap.add_argument("--temperature", type=float, default=0.0)
     ap.add_argument("--top-p", type=float, default=1.0)
     ap.add_argument("--raw", action="store_true", help="don't wrap the prompt in the chat template")
+    ap.add_argument("--fmt", default="numpy", help="numpy | f32 | bf16 | q8_0 | q4_0")
+    ap.add_argument("--metal", action="store_true", help="decode on the GPU (needs a .llmq model)")
     ap.add_argument("--no-cache", action="store_true", help="Phase 0 behaviour: recompute everything each step")
     args = ap.parse_args()
 
     tok = Tokenizer(args.model)
-    model = Llama.from_dir(args.model)
+    model = Llama.from_dir(args.model, fmt=args.fmt)
+    if args.metal:
+        model.use_metal(max_len=4096)
     ids = tok.encode(args.prompt) if args.raw else tok.chat_prompt(args.prompt)
 
     stats = GenStats()
