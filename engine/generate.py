@@ -28,17 +28,23 @@ class GenStats:
 
 
 def generate(model: Llama, prompt_ids: list[int], max_new_tokens: int, eos_id: int | None = None,
-             temperature: float = 0.0, top_k: int = 0, top_p: float = 1.0, stats: GenStats | None = None):
+             temperature: float = 0.0, top_k: int = 0, top_p: float = 1.0, stats: GenStats | None = None,
+             use_cache: bool = True):
     """Yield new token ids one at a time.
 
-    Phase 0: every step runs the full forward pass over prompt + everything generated so far.
+    With the KV cache (Phase 1):
+      prefill: run the whole prompt once, filling the cache  -> first token
+      decode:  run ONLY the newest token each step            -> next token
+    Without it (Phase 0): every step re-runs the full sequence.
     """
     ids = list(prompt_ids)
+    cache = model.new_cache(len(ids) + max_new_tokens) if use_cache else None
     if stats is not None:
         stats.prompt_tokens = len(ids)
+    feed = ids
     for step in range(max_new_tokens):
         t0 = time.perf_counter()
-        logits = model.forward(ids)
+        logits = model.forward(feed, cache) if use_cache else model.forward(ids)
         tok = sample(logits, temperature, top_k, top_p)
         dt = time.perf_counter() - t0
         if stats is not None:
@@ -50,6 +56,7 @@ def generate(model: Llama, prompt_ids: list[int], max_new_tokens: int, eos_id: i
         if tok == eos_id:
             return
         ids.append(tok)
+        feed = [tok]
         yield tok
 
 
@@ -61,6 +68,7 @@ def main():
     ap.add_argument("--temperature", type=float, default=0.0)
     ap.add_argument("--top-p", type=float, default=1.0)
     ap.add_argument("--raw", action="store_true", help="don't wrap the prompt in the chat template")
+    ap.add_argument("--no-cache", action="store_true", help="Phase 0 behaviour: recompute everything each step")
     args = ap.parse_args()
 
     tok = Tokenizer(args.model)
@@ -70,7 +78,8 @@ def main():
     stats = GenStats()
     out: list[int] = []
     printed = ""
-    for t in generate(model, ids, args.max_new_tokens, tok.eos_id, args.temperature, top_p=args.top_p, stats=stats):
+    for t in generate(model, ids, args.max_new_tokens, tok.eos_id, args.temperature, top_p=args.top_p, stats=stats,
+                      use_cache=not args.no_cache):
         out.append(t)
         text = tok.decode(out)          # decode the whole thing so multi-byte characters render correctly
         sys.stdout.write(text[len(printed):]); sys.stdout.flush()

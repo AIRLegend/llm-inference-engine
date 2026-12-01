@@ -48,11 +48,30 @@ def test_logits_match(ours, hf, tok, prompt):
     assert (mine.argmax(-1) == ref.argmax(-1)).all()
 
 
+@pytest.mark.parametrize("use_cache", [False, True], ids=["nocache", "kvcache"])
 @pytest.mark.parametrize("prompt", PROMPTS)
-def test_greedy_generation_matches(ours, hf, tok, prompt):
+def test_greedy_generation_matches(ours, hf, tok, prompt, use_cache):
     ids = tok.chat_prompt(prompt)
-    mine = list(generate(ours, ids, max_new_tokens=24, eos_id=tok.eos_id))
+    mine = list(generate(ours, ids, max_new_tokens=24, eos_id=tok.eos_id, use_cache=use_cache))
     with torch.no_grad():
         out = hf.generate(torch.tensor([ids]), max_new_tokens=24, do_sample=False, eos_token_id=tok.eos_id)
     ref = [t for t in out[0, len(ids):].tolist() if t != tok.eos_id]
     assert mine == ref, f"\nours: {tok.decode(mine)!r}\nhf:   {tok.decode(ref)!r}"
+
+
+def test_kv_cache_incremental_equals_full(ours, tok):
+    """Prefill part of the prompt, then feed the rest in chunks of different sizes
+    (including single tokens): the logits at every position must equal one full pass."""
+    ids = tok.chat_prompt(PROMPTS[0])
+    full = ours.forward(ids, last_only=False)
+    cache = ours.new_cache(len(ids))
+    pieces, pos = [], 0
+    for size in [10, 1, 5, 1, 1, len(ids)]:
+        chunk = ids[pos:pos + size]
+        if not chunk:
+            break
+        pieces.append(ours.forward(chunk, cache, last_only=False))
+        pos += len(chunk)
+    inc = np.concatenate(pieces)
+    assert inc.shape == full.shape
+    assert np.abs(inc - full).max() < 1e-3

@@ -48,6 +48,18 @@ def measured_bandwidth_gbs(n_bytes: int = 1 << 30, reps: int = 5) -> float:
     return 2 * n_bytes / best / 1e9
 
 
+def time_decode_cached(model: Llama, ctx: int, reps: int) -> float:
+    """Prefill `ctx` tokens into a KV cache once, then time single-token steps at position ctx."""
+    ids = np.random.default_rng(0).integers(0, model.cfg.vocab_size, ctx + 1)
+    cache = model.new_cache(ctx + 1)
+    model.forward(ids[:ctx], cache)
+    times = []
+    for _ in range(reps + 1):   # first one is warm-up
+        cache.length = ctx      # rewind: overwrite the same slot each rep
+        t0 = time.perf_counter(); model.forward(ids[ctx:], cache); times.append(time.perf_counter() - t0)
+    return float(np.median(times[1:]))
+
+
 def time_forward(model: Llama, n_tokens: int, reps: int) -> float:
     ids = np.random.default_rng(0).integers(0, model.cfg.vocab_size, n_tokens)
     model.forward(ids)  # warm-up
@@ -62,8 +74,9 @@ def main():
     ap.add_argument("--phase", required=True, help="label, e.g. 0-reference")
     ap.add_argument("--model", default=DEFAULT_MODEL)
     ap.add_argument("--prefill-lens", default="16,64,256,512")
-    ap.add_argument("--decode-ctx", default="16,64,256,512")
+    ap.add_argument("--decode-ctx", default="16,64,256,512,2048")
     ap.add_argument("--reps", type=int, default=5)
+    ap.add_argument("--no-cache", action="store_true", help="Phase 0 decode: full recompute per token")
     args = ap.parse_args()
 
     t0 = time.perf_counter()
@@ -77,10 +90,10 @@ def main():
         prefill[L] = {"ttft_ms": s * 1e3, "tok_s": L / s}
 
     # Decode: the cost of producing ONE more token when the context already holds C tokens.
-    # Phase 0 has no cache, so this is a full forward pass over C+1 tokens.
+    # Without a cache that's a full forward pass over C+1 tokens; with one it's a 1-token pass.
     decode = {}
     for C in map(int, args.decode_ctx.split(",")):
-        s = time_forward(model, C + 1, args.reps)
+        s = time_forward(model, C + 1, args.reps) if args.no_cache else time_decode_cached(model, C, args.reps * 4)
         decode[C] = {"ms_per_tok": s * 1e3, "tok_s": 1 / s}
 
     # Record peak memory BEFORE the bandwidth test, which allocates 2 GiB of its own.

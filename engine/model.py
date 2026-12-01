@@ -10,8 +10,8 @@ One transformer block:
     └──────────────────────────────┘ └────────────────────────────────┘
               residual                           residual
 
-Phase 0 recomputes attention over the *whole* sequence for every new token. That is
-correct but wasteful; Phase 1 (KV cache) fixes it.
+Phase 0 recomputed attention over the *whole* sequence for every new token.
+Phase 1 adds a KV cache: pass `cache=` and only the new tokens.
 """
 
 import math
@@ -20,6 +20,7 @@ from pathlib import Path
 import numpy as np
 
 from .config import LlamaConfig
+from .kv_cache import KVCache
 from .loader import load_safetensors
 
 
@@ -82,9 +83,11 @@ class Llama:
 
     # ------------------------------------------------------------------ blocks
 
-    def attention(self, x: np.ndarray, layer: int, cos, sin) -> np.ndarray:
+    def attention(self, x: np.ndarray, layer: int, cos, sin, cache: KVCache | None, start: int) -> np.ndarray:
+        """x: [T, D] hidden states for positions start..start+T-1."""
         c, p = self.cfg, f"model.layers.{layer}.self_attn."
         T, H, K, Hd = x.shape[0], c.num_attention_heads, c.num_key_value_heads, c.head_dim
+        G = H // K  # query heads per kv head
 
         # Linear projections. HF stores weights as [out, in], so y = x @ W.T
         q = (x @ self.w[p + "q_proj.weight"].T).reshape(T, H, Hd)
@@ -92,24 +95,32 @@ class Llama:
         v = (x @ self.w[p + "v_proj.weight"].T).reshape(T, K, Hd)
 
         q, k = apply_rope(q, cos, sin), apply_rope(k, cos, sin)
+        k, v = k.transpose(1, 0, 2), v.transpose(1, 0, 2)                            # [K, T, Hd]
 
-        # Grouped-query attention: each K/V head is shared by H/K query heads.
-        # SmolLM2-135M has 9 query heads and 3 KV heads -> each KV head serves 3 queries.
-        # This shrinks the KV cache 3x, which matters a lot from Phase 1 on.
-        k = np.repeat(k, H // K, axis=1)
-        v = np.repeat(v, H // K, axis=1)
+        # Phase 1: append this step's k/v to the cache, then attend over everything so far.
+        if cache is not None:
+            cache.write(layer, start, k, v)
+            k, v = cache.read(layer, start + T)                                      # [K, S, Hd]
+        S = k.shape[1]  # total positions attended to
 
-        q, k, v = q.transpose(1, 0, 2), k.transpose(1, 0, 2), v.transpose(1, 0, 2)  # [H, T, Hd]
+        # Grouped-query attention: each K/V head is shared by G = H/K query heads.
+        # SmolLM2-135M: 9 query heads, 3 kv heads -> G = 3. Instead of np.repeat-ing k/v
+        # (which would COPY the whole cache G times every step), we view the queries as
+        # [K, G, T, Hd] and let broadcasting pair each group with its kv head.
+        q = q.transpose(1, 0, 2).reshape(K, G, T, Hd)
         # math.sqrt, NOT np.sqrt: np.sqrt(64) is a float64 *NumPy scalar*, and under NumPy 2's
         # promotion rules (NEP 50) float32_array / np.float64 -> float64. That silently made
         # the whole residual stream float64 and every matmul ~10x slower (see docs/00).
-        scores = (q @ k.transpose(0, 2, 1)) / math.sqrt(Hd)                          # [H, T, T]
+        scores = (q @ k.transpose(0, 2, 1)[:, None]) / math.sqrt(Hd)                 # [K, G, T, S]
 
-        # Causal mask: token t may only look at tokens <= t.
-        mask = np.triu(np.full((T, T), -np.inf, dtype=np.float32), k=1)
-        probs = softmax(scores + mask, axis=-1)
+        # Causal mask: query i sits at absolute position start+i and may see keys 0..start+i.
+        # A single decode step (T == 1) sees everything, so no mask is needed.
+        if T > 1:
+            scores = scores + np.triu(np.full((T, S), -np.inf, dtype=np.float32), k=start + 1)
+        probs = softmax(scores, axis=-1)
 
-        out = (probs @ v).transpose(1, 0, 2).reshape(T, H * Hd)                      # [T, D]
+        out = (probs @ v[:, None])                                                   # [K, G, T, Hd]
+        out = out.reshape(H, T, Hd).transpose(1, 0, 2).reshape(T, H * Hd)            # [T, D]
         return out @ self.w[p + "o_proj.weight"].T
 
     def mlp(self, x: np.ndarray, layer: int) -> np.ndarray:
@@ -121,20 +132,30 @@ class Llama:
 
     # ----------------------------------------------------------------- forward
 
-    def forward(self, tokens: list[int] | np.ndarray, last_only: bool = True) -> np.ndarray:
-        """Return logits: [V] for the last position if last_only, else [T, V]."""
+    def forward(self, tokens, cache: KVCache | None = None, last_only: bool = True) -> np.ndarray:
+        """Run `tokens` through the model and return logits ([V] if last_only, else [T, V]).
+
+        Without a cache, `tokens` is the whole sequence (Phase 0 behaviour).
+        With a cache, `tokens` are only the NEW tokens; they're placed after cache.length.
+        """
         c = self.cfg
         tokens = np.asarray(tokens)
+        start = cache.length if cache is not None else 0
         x = self.embed[tokens]                                                       # [T, D]
-        cos, sin = rope_tables(np.arange(len(tokens)), c.head_dim, c.rope_theta)
+        cos, sin = rope_tables(np.arange(start, start + len(tokens)), c.head_dim, c.rope_theta)
 
         for i in range(c.num_hidden_layers):
             p = f"model.layers.{i}."
-            x = x + self.attention(rms_norm(x, self.w[p + "input_layernorm.weight"], c.rms_norm_eps), i, cos, sin)
+            x = x + self.attention(rms_norm(x, self.w[p + "input_layernorm.weight"], c.rms_norm_eps), i, cos, sin, cache, start)
             x = x + self.mlp(rms_norm(x, self.w[p + "post_attention_layernorm.weight"], c.rms_norm_eps), i)
+        if cache is not None:
+            cache.length += len(tokens)
 
         assert x.dtype == self.embed.dtype, f"residual stream drifted to {x.dtype}"
         x = rms_norm(x, self.w["model.norm.weight"], c.rms_norm_eps)
         if last_only:
             x = x[-1]
         return x @ self.lm_head.T
+
+    def new_cache(self, max_len: int) -> KVCache:
+        return KVCache(self.cfg, max_len, dtype=self.embed.dtype)
