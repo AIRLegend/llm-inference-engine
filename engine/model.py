@@ -59,7 +59,8 @@ def softmax(x: np.ndarray, axis: int = -1) -> np.ndarray:
 
 
 def silu(x: np.ndarray) -> np.ndarray:
-    return x / (1.0 + np.exp(-x))
+    with np.errstate(over="ignore"):          # exp(-x) -> inf for very negative x gives x/inf = -0: correct
+        return x / (1.0 + np.exp(-x))
 
 
 def make_linear(w: np.ndarray, fmt: str):
@@ -226,3 +227,30 @@ class Llama:
         from .metal import MetalDecoder
         self.gpu = MetalDecoder(self, max_len)
         return self
+
+    # ---------------------------------------------------------- batched decode (Phase 3)
+
+    def decode_batch(self, tokens: list[int], seqs: list, pool) -> np.ndarray:
+        """One decode step for B sequences at once -> logits [B, V].
+
+        Every weight matrix is multiplied by a [B, D] block of activations: the weights are
+        read from memory ONCE for all B tokens. Attention can't be shared (each sequence
+        has its own history and length), so it goes through the paged attention kernel.
+        """
+        from .paged import DecodeBatch, batched_decode_attention
+        c = self.cfg
+        B, H, K, Hd = len(tokens), c.num_attention_heads, c.num_key_value_heads, c.head_dim
+        meta = DecodeBatch(seqs)
+        x = self.embed_tokens(np.asarray(tokens))                                     # [B, D]
+        cos, sin = rope_tables(meta.pos, Hd, c.rope_theta)                           # per-sequence positions
+        for i, L in enumerate(self.layers):
+            qkv = L["qkv"](rms_norm(x, L["ln1"], c.rms_norm_eps))
+            q = apply_rope(qkv[:, : H * Hd].reshape(B, H, Hd), cos, sin)
+            k = apply_rope(qkv[:, H * Hd : (H + K) * Hd].reshape(B, K, Hd), cos, sin)
+            v = qkv[:, (H + K) * Hd :].reshape(B, K, Hd)
+            att = batched_decode_attention(pool, meta, i, q, k, v)
+            x = x + L["o"](att.reshape(B, H * Hd))
+            x = x + self.mlp(rms_norm(x, L["ln2"], c.rms_norm_eps), i)
+        for s in seqs:
+            s.length += 1
+        return self.lm_head(rms_norm(x, self.final_norm, c.rms_norm_eps))

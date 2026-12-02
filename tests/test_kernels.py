@@ -19,7 +19,7 @@ def test_quant_roundtrip(fmt):
     assert err < {"f32": 0, "bf16": 4e-3, "q8_0": 5e-3, "q4_0": 0.13}[fmt] + 1e-7
 
 
-@pytest.mark.parametrize("T", [1, 3, 16])  # 16 >= PREFILL_THRESHOLD: dequantize + BLAS path
+@pytest.mark.parametrize("T", [1, 3, 5, 9, 70])  # 4-token groups + remainders; 70: dequantize + BLAS path
 @pytest.mark.parametrize("fmt", ["f32_naive", "f32", "bf16", "q8_0", "q4_0"])
 def test_gemm_matches_dequantized_numpy(fmt, T):
     rows, cols = 200, 576            # rows not a multiple of the 16-row chunk on purpose

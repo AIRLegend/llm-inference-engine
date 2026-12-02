@@ -33,9 +33,17 @@ lib.gemm_q8_0.argtypes = [P, P, P, P, I, I, I, I]
 lib.gemm_q4_0.argtypes = [P, P, P, P, I, I, I, I]
 lib.dequantize_rows.argtypes = [P, P, I, I, I]
 
-# Above this many tokens per call, expand weights to f32 and use Accelerate's sgemm (AMX),
-# which is compute-efficient; below it, our compact-weight kernels win (memory-bound).
-PREFILL_THRESHOLD = int(os.environ.get("LLM_PREFILL_THRESHOLD", "8"))
+# At or above this many tokens per call, expand weights to f32 and use Accelerate's sgemm
+# (AMX), which is compute-efficient; below it, our kernels win. Measured crossovers on an
+# M4 Pro (bench/kernels_bench.py --T N, see docs/06): f32 needs no expansion, so sgemm wins
+# from ~8 tokens; for q8_0/q4_0 the expansion itself costs ~30 ms per 1.6 GB of f32 written,
+# so our kernels stay ahead until ~64 tokens.
+_THRESHOLDS = {"f32": 8, "bf16": 16, "q8_0": 64, "q4_0": 64}
+PREFILL_THRESHOLD = int(os.environ["LLM_PREFILL_THRESHOLD"]) if "LLM_PREFILL_THRESHOLD" in os.environ else None
+
+
+def _threshold(fmt: str) -> int:
+    return PREFILL_THRESHOLD if PREFILL_THRESHOLD is not None else _THRESHOLDS.get(fmt, 8)
 _DEQ_FMT = {"bf16": 1, "q8_0": 2, "q4_0": 3}
 _scratch = np.empty(0, np.float32)   # shared f32 buffer for dequantized weights
 
@@ -75,7 +83,7 @@ class CLinear:
         squeeze = x.ndim == 1
         x = np.ascontiguousarray(x.reshape(-1, self.cols), dtype=np.float32)
         T = x.shape[0]
-        if T >= PREFILL_THRESHOLD and self.fmt != "f32_naive":
+        if self.fmt != "f32_naive" and T >= _threshold(self.fmt):
             w = self.wq if self.fmt == "f32" else _dequant_scratch(self.wq, self.fmt, self.rows, self.cols)
             y = x @ w.T
             return y[0] if squeeze else y
