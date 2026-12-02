@@ -42,3 +42,19 @@ def test_speculative_equals_target_greedy(k):
     out = list(speculative_generate(target, draft, prompt, 40, k=k, stats=stats))
     assert out == ref
     assert stats.rounds > 0
+
+
+@pytest.mark.parametrize("fmt", ["numpy", "f32"])
+def test_model_prefill_with_flash_matches(fmt, monkeypatch):
+    """Long prefills (>= FLASH_THRESHOLD) go through flash_attention; logits must not change.
+    Also covers a chunked continuation (queries start after cached keys)."""
+    import engine.model as M
+    m = Llama.from_dir(SMALL, fmt=fmt)
+    ids = rng.integers(100, 40000, 600).tolist()
+    monkeypatch.setattr(M, "FLASH_THRESHOLD", 10**9)
+    ref = m.forward(ids, m.new_cache(600), last_only=False)
+    monkeypatch.setattr(M, "FLASH_THRESHOLD", 256)
+    c = m.new_cache(600)
+    a = m.forward(ids[:300], c, last_only=False)          # flash, from position 0
+    b = m.forward(ids[300:], c, last_only=False)          # flash, continuing after 300 cached tokens
+    assert np.abs(np.concatenate([a, b]) - ref).max() < 1e-3

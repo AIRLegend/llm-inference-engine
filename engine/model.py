@@ -63,6 +63,9 @@ def silu(x: np.ndarray) -> np.ndarray:
         return x / (1.0 + np.exp(-x))
 
 
+FLASH_THRESHOLD = 256   # prefill chunks at least this long use engine/flash.py
+
+
 def make_linear(w: np.ndarray, fmt: str):
     """fmt "numpy": fp32 + Accelerate (Phases 0-1). Otherwise our C kernels with weights
     stored as f32 / bf16 / q8_0 / q4_0 (Phase 2)."""
@@ -161,6 +164,14 @@ class Llama:
         # promotion rules (NEP 50) float32_array / np.float64 -> float64. That silently made
         # the whole residual stream float64 and every matmul ~10x slower (see docs/00).
         scores = (q @ k.transpose(0, 2, 1)[:, None]) / math.sqrt(Hd)                 # [K, G, T, S]
+
+        # Long prefills: FlashAttention (Phase 4b) never builds the [T, S] score matrix.
+        if T >= FLASH_THRESHOLD:
+            from .flash import flash_attention
+            qf = q.reshape(H, T, Hd)                                 # [K, G, T, Hd] -> [H, T, Hd]
+            kf, vf = np.repeat(k, G, axis=0), np.repeat(v, G, axis=0)  # GQA: one copy per prefill
+            out = flash_attention(qf, kf, vf, causal=True)
+            return L["o"](out.transpose(1, 0, 2).reshape(T, H * Hd))
 
         # Causal mask: query i sits at absolute position start+i and may see keys 0..start+i.
         # A single decode step (T == 1) sees everything, so no mask is needed.
