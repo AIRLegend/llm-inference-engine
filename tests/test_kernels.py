@@ -5,6 +5,7 @@ import pytest
 
 from engine import quant
 from engine.kernels import CLinear, init_threads
+from tests.conftest import needs_small_model
 
 init_threads()
 rng = np.random.default_rng(0)
@@ -34,6 +35,7 @@ def test_gemm_matches_dequantized_numpy(fmt, T):
     assert np.abs(y - ref).max() / np.abs(ref).max() < tol
 
 
+@needs_small_model
 @pytest.mark.parametrize("fmt", ["f32", "bf16", "q8_0", "q4_0"])
 def test_llmq_roundtrip(tmp_path, fmt):
     """A model saved to .llmq and mmap-loaded must produce identical logits."""

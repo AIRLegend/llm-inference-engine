@@ -1,9 +1,5 @@
+# What the engine needs to run.
 numpy
 safetensors
 tokenizers
 huggingface_hub
-pytest
-# reference implementation for tests only
-torch
-transformers
-pyarrow

@@ -32,10 +32,10 @@ def generate(model: Llama, prompt_ids: list[int], max_new_tokens: int, eos_id: i
              use_cache: bool = True):
     """Yield new token ids one at a time.
 
-    With the KV cache (Phase 1):
+    With the KV cache (step 1):
       prefill: run the whole prompt once, filling the cache  -> first token
       decode:  run ONLY the newest token each step            -> next token
-    Without it (Phase 0): every step re-runs the full sequence.
+    Without it (step 0): every step re-runs the full sequence.
     """
     ids = list(prompt_ids)
     cache = model.new_cache(len(ids) + max_new_tokens) if use_cache else None
@@ -70,7 +70,7 @@ def main():
     ap.add_argument("--raw", action="store_true", help="don't wrap the prompt in the chat template")
     ap.add_argument("--fmt", default="numpy", help="numpy | f32 | bf16 | q8_0 | q4_0")
     ap.add_argument("--metal", action="store_true", help="decode on the GPU (needs a .llmq model)")
-    ap.add_argument("--no-cache", action="store_true", help="Phase 0 behaviour: recompute everything each step")
+    ap.add_argument("--no-cache", action="store_true", help="step 0 behaviour: recompute everything for every token")
     args = ap.parse_args()
 
     tok = Tokenizer(args.model)

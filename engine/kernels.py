@@ -35,7 +35,7 @@ lib.dequantize_rows.argtypes = [P, P, I, I, I]
 
 # At or above this many tokens per call, expand weights to f32 and use Accelerate's sgemm
 # (AMX), which is compute-efficient; below it, our kernels win. Measured crossovers on an
-# M4 Pro (bench/kernels_bench.py --T N, see docs/06): f32 needs no expansion, so sgemm wins
+# M4 Pro (bench/kernels_bench.py --T N, see DOC.md, step 6): f32 needs no expansion, so sgemm wins
 # from ~8 tokens; for q8_0/q4_0 the expansion itself costs ~30 ms per 1.6 GB of f32 written,
 # so our kernels stay ahead until ~64 tokens.
 _THRESHOLDS = {"f32": 8, "bf16": 16, "q8_0": 64, "q4_0": 64}
@@ -104,7 +104,7 @@ class CLinear:
 
 
 class NumpyLinear:
-    """The Phase 0/1 path: fp32 weights, Apple Accelerate BLAS via NumPy."""
+    """The path used in steps 0 and 1: fp32 weights, Apple Accelerate BLAS via NumPy."""
 
     fmt = "numpy"
 

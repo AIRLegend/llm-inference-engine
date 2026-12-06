@@ -6,14 +6,14 @@
 //
 // Variants, in the order the docs introduce them:
 //   gemm_f32_naive   scalar C, 1 thread              -- the baseline a compiler gives you
-//   gemm_f32         NEON SIMD + thread pool         -- docs/02
-//   gemm_bf16        weights in bf16 (2 bytes)       -- docs/03
-//   gemm_q8_0        weights in 8-bit blocks         -- docs/03
-//   gemm_q4_0        weights in 4-bit blocks         -- docs/03
+//   gemm_f32         NEON SIMD + thread pool         -- DOC.md, step 2
+//   gemm_bf16        weights in bf16 (2 bytes)       -- DOC.md, step 3
+//   gemm_q8_0        weights in 8-bit blocks         -- DOC.md, step 3
+//   gemm_q4_0        weights in 4-bit blocks         -- DOC.md, step 3
 //
 // Each row of W is visited once and dotted with all T inputs while it's hot in L1.
 // That keeps the weight traffic at "read W once" for any T, which is what batching
-// (docs/07) relies on.
+// (DOC.md, step 6) relies on.
 
 #include <arm_neon.h>
 #include <math.h>
@@ -26,7 +26,7 @@
 // ============================================================================
 // Thread pool
 // ============================================================================
-// A decode step makes ~200 kernel calls, each only a few microseconds long. Creating
+// A decode step makes ~170 kernel calls, each only a few microseconds long. Creating
 // threads per call (~20 us each) would cost more than the work. So workers live forever
 // and *spin* waiting for the next job (like llama.cpp's ggml threadpool). If no job shows
 // up for a while they fall back to sleeping on a condition variable so an idle process
@@ -167,7 +167,7 @@ static inline float dot_f32(const float *w, const float *x, int n) {
     return s;
 }
 
-// Multi-token microkernel (Phase 3): load each chunk of the weight row ONCE and multiply
+// Multi-token microkernel (step 6): load each chunk of the weight row ONCE and multiply
 // it into 4 tokens' accumulators. Weight loads (and, for quantized formats, unpacking)
 // are amortized over 4 tokens, which is what makes batched decode nearly free on the CPU.
 // Requires n % 8 == 0 (our matrices are multiples of 32 wide).
@@ -447,7 +447,7 @@ void dequantize_rows(const void *W, float *out, int rows, int cols, int fmt) {
 }
 
 // ============================================================================
-// Paged attention for batched decode (Phase 3)
+// Paged attention for batched decode (step 7)
 // ============================================================================
 // B sequences each contribute ONE new query token. Their KV caches have different
 // lengths and live in a shared pool of fixed-size blocks:
@@ -462,7 +462,7 @@ void dequantize_rows(const void *W, float *out, int rows, int cols, int fmt) {
 //
 // Softmax is computed online, one block at a time (running max m, running sum l, and a
 // rescaled accumulator): no scratch buffer for the scores, a single pass over K and V.
-// This is the same trick FlashAttention uses (docs/10).
+// This is the same trick FlashAttention uses (DOC.md, step 10).
 
 typedef struct {
     const float *q;            // [B, H, Hd]

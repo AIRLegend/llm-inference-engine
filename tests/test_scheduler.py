@@ -4,6 +4,10 @@ generating that request alone."""
 
 import pytest
 
+from tests.conftest import needs_small_model
+
+pytestmark = needs_small_model
+
 from engine.generate import DEFAULT_MODEL, generate
 from engine.model import Llama
 from engine.paged import KVPool, PagedAllocator, ReservingAllocator

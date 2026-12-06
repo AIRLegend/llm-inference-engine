@@ -1,4 +1,4 @@
-"""Phase 4: FlashAttention must equal naive attention; speculative decoding must produce
+"""Steps 9-10: FlashAttention must equal naive attention; speculative decoding must produce
 exactly the target model's greedy output."""
 
 from pathlib import Path
@@ -10,6 +10,7 @@ from engine.flash import flash_attention, naive_attention
 from engine.generate import generate
 from engine.model import Llama
 from engine.speculative import SpecStats, speculative_generate
+from tests.conftest import needs_small_model
 
 rng = np.random.default_rng(0)
 
@@ -28,7 +29,8 @@ def test_flash_equals_naive(Tq, Tk, causal):
 SMALL, BIG = "models/SmolLM2-135M-Instruct", "models/SmolLM2-1.7B-Instruct"
 
 
-@pytest.mark.skipif(not Path(BIG).exists(), reason="needs SmolLM2-1.7B-Instruct")
+@needs_small_model
+@pytest.mark.skipif(not Path(BIG).exists(), reason="needs SmolLM2-1.7B-Instruct (optional)")
 @pytest.mark.parametrize("k", [1, 3, 5])
 def test_speculative_equals_target_greedy(k):
     from engine.tokenizer import Tokenizer
@@ -44,6 +46,7 @@ def test_speculative_equals_target_greedy(k):
     assert stats.rounds > 0
 
 
+@needs_small_model
 @pytest.mark.parametrize("fmt", ["numpy", "f32"])
 def test_model_prefill_with_flash_matches(fmt, monkeypatch):
     """Long prefills (>= FLASH_THRESHOLD) go through flash_attention; logits must not change.

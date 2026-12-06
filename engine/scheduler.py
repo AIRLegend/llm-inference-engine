@@ -1,4 +1,4 @@
-"""Phase 3: serving many requests: static vs continuous batching, over a paged KV pool.
+"""Steps 6-8: serving many requests: static vs continuous batching, over a paged KV pool.
 
 The engine loop (one call to `step()`):
 
@@ -57,8 +57,8 @@ class Scheduler:
         assert policy in ("static", "continuous")
         self.model, self.pool, self.alloc = model, pool, allocator
         self.max_batch, self.policy = max_batch, policy
-        self.prefill_chunk = prefill_chunk      # Phase 3c: max prompt tokens processed per step
-        self.prefix_cache = prefix_cache        # Phase 3c
+        self.prefill_chunk = prefill_chunk      # step 8: max prompt tokens processed per step
+        self.prefix_cache = prefix_cache        # step 8
         self.waiting: deque[Request] = deque()
         self.running: list[Request] = []
         self.finished: list[Request] = []
@@ -73,7 +73,7 @@ class Scheduler:
         seq = SeqCache(self.pool, self.alloc)
         seq.pending = req.prompt + req.output       # after a preemption, recompute everything so far
         if self.prefix_cache is not None:
-            self.prefix_cache.attach(seq)          # reuse cached blocks for a shared prefix (Phase 3c)
+            self.prefix_cache.attach(seq)          # reuse cached blocks for a shared prefix (step 8)
         if not self.alloc.admit(seq, len(req.prompt) + req.max_new_tokens):
             if self.prefix_cache is not None:
                 self.prefix_cache.detach(seq)
@@ -116,10 +116,7 @@ class Scheduler:
             if not seq.pending or budget <= 0:
                 continue
             take = seq.pending[:budget]
-            try:
-                logits = self.model.forward(take, seq)
-            except OutOfBlocks:
-                raise
+            logits = self.model.forward(take, seq)       # may raise OutOfBlocks -> step() preempts
             seq.pending = seq.pending[len(take):]
             budget -= len(take)
             done += len(take)

@@ -78,7 +78,7 @@ def main():
     ap.add_argument("--decode-ctx", default="16,64,256,512,2048")
     ap.add_argument("--reps", type=int, default=5)
     ap.add_argument("--metal", action="store_true", help="decode on the GPU (needs a .llmq model)")
-    ap.add_argument("--no-cache", action="store_true", help="Phase 0 decode: full recompute per token")
+    ap.add_argument("--no-cache", action="store_true", help="step 0 behaviour: recompute everything for every token")
     args = ap.parse_args()
 
     t0 = time.perf_counter()

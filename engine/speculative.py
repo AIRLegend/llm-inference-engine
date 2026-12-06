@@ -1,4 +1,4 @@
-"""Phase 4a: speculative decoding (Leviathan et al. 2023; Chen et al. 2023).
+"""Step 9: speculative decoding (Leviathan et al. 2023; Chen et al. 2023).
 
 Decode is memory-bound: verifying k tokens in ONE forward pass of the big model costs
 about the same weight traffic as generating one. So:

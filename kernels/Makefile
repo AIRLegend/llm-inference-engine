@@ -1,6 +1,7 @@
-# -mcpu=apple-m4 enables NEON, the int8 dot-product (SDOT) and fp16 instructions.
+# -mcpu=native targets the machine you're building on. Any Apple Silicon chip (M1 or newer)
+# has what the kernels need: NEON, the int8 dot-product instruction (SDOT) and fp16.
 CC = clang
-CFLAGS = -O3 -mcpu=apple-m4 -Wall -Wextra -fPIC
+CFLAGS = -O3 -mcpu=native -Wall -Wextra -fPIC
 
 all: libkernels.dylib libmetal.dylib
 

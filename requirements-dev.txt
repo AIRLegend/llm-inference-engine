@@ -1,0 +1,7 @@
+# Tests and benchmarks. torch + transformers are only the reference implementation the
+# tests compare against; the engine itself never imports them.
+-r requirements.txt
+pytest
+torch
+transformers
+pyarrow        # bench/perplexity.py reads WikiText-2 (parquet)

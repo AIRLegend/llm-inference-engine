@@ -3,6 +3,10 @@
 import numpy as np
 import pytest
 
+from tests.conftest import needs_small_model
+
+pytestmark = needs_small_model
+
 from engine.generate import DEFAULT_MODEL
 from engine.model import Llama
 from engine.paged import BLOCK, KVPool, PagedAllocator, ReservingAllocator, SeqCache

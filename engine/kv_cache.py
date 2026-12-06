@@ -1,4 +1,4 @@
-"""Phase 1: the KV cache.
+"""Step 1: the KV cache.
 
 In attention, token t's output depends on q_t and on the keys/values of tokens 0..t.
 Keys and values of past tokens never change (causal model: the past can't see the future),
@@ -16,7 +16,7 @@ SmolLM2-135M, fp32: 30 x 2 x 3 x 64 x 4 = 46 KB/token. At its full 8192 context 
 on top of 538 MB of weights. With 9 KV heads (no GQA) it would be 3x that.
 
 Preallocating max_len for every request is the "contiguous" strategy, and it wastes memory
-when requests end early. Phase 3 replaces it with PagedAttention.
+when requests end early. Step 7 replaces it with PagedAttention (engine/paged.py).
 """
 
 import numpy as np

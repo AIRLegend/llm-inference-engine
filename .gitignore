@@ -1,7 +1,8 @@
 .venv/
-models/
+/models
+/data
 __pycache__/
 .pytest_cache/
 *.pyc
-data/
 kernels/*.dylib
+.DS_Store

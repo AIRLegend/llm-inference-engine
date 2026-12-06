@@ -1,4 +1,4 @@
-"""Phase 4b: FlashAttention, written in NumPy so every step is visible.
+"""Step 10: FlashAttention, written in NumPy so every step is visible.
 
 Standard attention materializes the full score matrix:
 

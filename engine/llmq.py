@@ -1,4 +1,4 @@
-"""Phase 2c: a GGUF-like file of pre-quantized weights that loads with mmap, zero-copy.
+"""Step 4: a GGUF-like file of pre-quantized weights that loads with mmap, zero-copy.
 
 Loading from safetensors means: read bf16, convert to f32, fuse, quantize. For the 1.7B
 model that's ~7 GB of temporary f32 and tens of seconds of NumPy work on every start.
@@ -17,7 +17,7 @@ File layout (.llmq):
 
 Why 16 KiB? It's the VM page size on Apple Silicon (4 KiB on most x86 Linux). Page-aligned
 tensors can be handed to the GPU with no copy (Metal's newBufferWithBytesNoCopy requires
-page alignment; used in Phase 2d), and nothing straddles a page needlessly.
+page alignment; used in step 5), and nothing straddles a page needlessly.
 
     .venv/bin/python -m engine.llmq models/SmolLM2-1.7B-Instruct q4_0     # -> models/SmolLM2-1.7B-Instruct.q4_0.llmq
 """

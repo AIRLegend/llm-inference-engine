@@ -1,4 +1,4 @@
-"""Phase 2d: single-token decode on the Apple GPU via Metal.
+"""Step 5: single-token decode on the Apple GPU via Metal.
 
 Division of labour (the same one llama.cpp makes on a Mac when layers are offloaded):
   * prefill (many tokens)  -> CPU path (Accelerate sgemm), writes the KV cache

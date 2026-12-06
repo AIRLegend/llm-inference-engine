@@ -1,4 +1,4 @@
-"""Phase 3: a block-based KV cache shared by many sequences (vLLM's PagedAttention).
+"""Step 7: a block-based KV cache shared by many sequences (vLLM's PagedAttention).
 
 The pool holds ALL sequences' keys and values, cut into fixed-size blocks:
 
@@ -50,7 +50,7 @@ class OutOfBlocks(Exception):
 
 class PagedAllocator:
     """Blocks are handed out one at a time from a free list. Each block has a reference count
-    so that several sequences can share one (prefix caching, Phase 3c). When a block's count
+    so that several sequences can share one (prefix caching, step 8). When a block's count
     drops to 0 it either returns to the free list or, if the prefix cache knows its contents,
     becomes *evictable*: still cached, reused by a future request with the same prefix, or
     recycled (least recently used first) when the free list runs dry."""

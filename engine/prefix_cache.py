@@ -1,4 +1,4 @@
-"""Phase 3c: automatic prefix caching (vLLM's "APC").
+"""Step 8: automatic prefix caching (vLLM's "APC").
 
 Many requests share a prefix: a long system prompt, few-shot examples, a document being
 asked several questions, the history of a multi-turn chat. Their KV entries for that

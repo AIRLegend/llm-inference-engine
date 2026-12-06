@@ -1,4 +1,4 @@
-"""Llama forward pass in plain NumPy (Phase 0: no KV cache).
+"""Llama forward pass in plain NumPy (see DOC.md for the steps).
 
 Shapes use these letters:
     T = sequence length, D = hidden_size, H = query heads, K = key/value heads,
@@ -10,8 +10,8 @@ One transformer block:
     └──────────────────────────────┘ └────────────────────────────────┘
               residual                           residual
 
-Phase 0 recomputed attention over the *whole* sequence for every new token.
-Phase 1 adds a KV cache: pass `cache=` and only the new tokens.
+Step 0 recomputed attention over the *whole* sequence for every new token.
+Step 1 adds a KV cache: pass `cache=` and only the new tokens.
 """
 
 import math
@@ -67,8 +67,8 @@ FLASH_THRESHOLD = 256   # prefill chunks at least this long use engine/flash.py
 
 
 def make_linear(w: np.ndarray, fmt: str):
-    """fmt "numpy": fp32 + Accelerate (Phases 0-1). Otherwise our C kernels with weights
-    stored as f32 / bf16 / q8_0 / q4_0 (Phase 2)."""
+    """fmt "numpy": fp32 + Accelerate (steps 0-1). Otherwise our C kernels with weights
+    stored as f32 / bf16 / q8_0 / q4_0 (steps 2-3)."""
     if fmt == "numpy":
         return NumpyLinear(np.ascontiguousarray(w, np.float32))
     return CLinear(quant.quantize(w, fmt), fmt, *w.shape)
@@ -115,7 +115,7 @@ class Llama:
 
     @classmethod
     def from_dir(cls, model_dir: str | Path, fmt: str = "numpy", **kw) -> "Llama":
-        if str(model_dir).endswith(".llmq"):          # pre-quantized, mmap'd file (Phase 2c)
+        if str(model_dir).endswith(".llmq"):          # pre-quantized, mmap'd file (step 4)
             from . import llmq
             return llmq.load(model_dir)
         cfg = LlamaConfig.from_dir(model_dir)
@@ -149,7 +149,7 @@ class Llama:
         q, k = apply_rope(q, cos, sin), apply_rope(k, cos, sin)
         k, v = k.transpose(1, 0, 2), v.transpose(1, 0, 2)                            # [K, T, Hd]
 
-        # Phase 1: append this step's k/v to the cache, then attend over everything so far.
+        # Step 1: append this step's k/v to the cache, then attend over everything so far.
         if cache is not None:
             cache.write(layer, start, k, v)
             k, v = cache.read(layer, start + T)                                      # [K, S, Hd]
@@ -160,18 +160,19 @@ class Llama:
         # (which would COPY the whole cache G times every step), we view the queries as
         # [K, G, T, Hd] and let broadcasting pair each group with its kv head.
         q = q.transpose(1, 0, 2).reshape(K, G, T, Hd)
-        # math.sqrt, NOT np.sqrt: np.sqrt(64) is a float64 *NumPy scalar*, and under NumPy 2's
-        # promotion rules (NEP 50) float32_array / np.float64 -> float64. That silently made
-        # the whole residual stream float64 and every matmul ~10x slower (see docs/00).
-        scores = (q @ k.transpose(0, 2, 1)[:, None]) / math.sqrt(Hd)                 # [K, G, T, S]
 
-        # Long prefills: FlashAttention (Phase 4b) never builds the [T, S] score matrix.
+        # Long prefills: FlashAttention (step 10) never builds the [T, S] score matrix.
         if T >= FLASH_THRESHOLD:
             from .flash import flash_attention
             qf = q.reshape(H, T, Hd)                                 # [K, G, T, Hd] -> [H, T, Hd]
             kf, vf = np.repeat(k, G, axis=0), np.repeat(v, G, axis=0)  # GQA: one copy per prefill
             out = flash_attention(qf, kf, vf, causal=True)
             return L["o"](out.transpose(1, 0, 2).reshape(T, H * Hd))
+
+        # math.sqrt, NOT np.sqrt: np.sqrt(64) is a float64 *NumPy scalar*, and under NumPy 2's
+        # promotion rules (NEP 50) float32_array / np.float64 -> float64. That silently made
+        # the whole residual stream float64 and the engine 5.4x slower (see DOC.md, step 0).
+        scores = (q @ k.transpose(0, 2, 1)[:, None]) / math.sqrt(Hd)                 # [K, G, T, S]
 
         # Causal mask: query i sits at absolute position start+i and may see keys 0..start+i.
         # A single decode step (T == 1) sees everything, so no mask is needed.
@@ -195,7 +196,7 @@ class Llama:
     def forward(self, tokens, cache: KVCache | None = None, last_only: bool = True) -> np.ndarray:
         """Run `tokens` through the model and return logits ([V] if last_only, else [T, V]).
 
-        Without a cache, `tokens` is the whole sequence (Phase 0 behaviour).
+        Without a cache, `tokens` is the whole sequence (step 0 behaviour).
         With a cache, `tokens` are only the NEW tokens; they're placed after cache.length.
         """
         c = self.cfg
@@ -234,12 +235,12 @@ class Llama:
         return KVCache(self.cfg, max_len, dtype=np.float32)
 
     def use_metal(self, max_len: int = 4096):
-        """Phase 2d: run single-token decode steps on the GPU."""
+        """Step 5: run single-token decode steps on the GPU."""
         from .metal import MetalDecoder
         self.gpu = MetalDecoder(self, max_len)
         return self
 
-    # ---------------------------------------------------------- batched decode (Phase 3)
+    # ---------------------------------------------------------- batched decode (step 6)
 
     def decode_batch(self, tokens: list[int], seqs: list, pool) -> np.ndarray:
         """One decode step for B sequences at once -> logits [B, V].

@@ -1,4 +1,4 @@
-// Metal compute kernels for single-token decode (Phase 2d).
+// Metal compute kernels for single-token decode (DOC.md, step 5).
 //
 // Everything a Llama layer needs for T = 1: RMSNorm, GEMV in four weight formats, RoPE,
 // KV-cache append, attention over the cache, SiLU*up, residual add.

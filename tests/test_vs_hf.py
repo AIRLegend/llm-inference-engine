@@ -6,8 +6,13 @@ optimization that follows: if a change breaks these tests, it broke the model.
 
 import numpy as np
 import pytest
-import torch
-from transformers import AutoModelForCausalLM
+
+from tests.conftest import needs_small_model
+
+pytestmark = needs_small_model
+torch = pytest.importorskip("torch")                   # test-only dependencies (requirements-dev.txt)
+transformers = pytest.importorskip("transformers")
+AutoModelForCausalLM = transformers.AutoModelForCausalLM
 
 from engine.generate import DEFAULT_MODEL, generate
 from engine.model import Llama
